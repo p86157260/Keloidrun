@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Keloid Run: Complete the 6 Sessions</title>
+<meta name="claude:search" content="Keloid Run is a playable retro runner game, similar to the Chrome dinosaur game. A peach Skin Block character jumps and ducks past obstacles to complete six sessions, with power-ups and BioDesign tips.">
+<style>
+:root{padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);--bg:#f7f5f0;--ink:#2a3140;--teal:#12a39a}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:"Courier New",ui-monospace,monospace;font-weight:bold;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:12px;transition:background .6s,color .6s;user-select:none;-webkit-user-select:none}
+body.night{--bg:#2a3140;--ink:#e8e6df}
+main{width:100%;max-width:clamp(280px,calc((100vh - 150px)*1.73),900px)}
+#hud{display:flex;flex-wrap:wrap;gap:8px 20px;justify-content:space-between;align-items:center;padding-bottom:8px;border-bottom:2px solid}
+button{font:inherit;cursor:pointer;border:2px solid var(--ink);background:transparent;color:var(--ink);padding:6px 14px;border-radius:6px}
+button.main{background:var(--teal);border-color:var(--teal);color:#fff;font-size:1.05rem}
+button:focus-visible{outline:3px solid #e8b31e;outline-offset:2px}
+#stage{position:relative;margin-top:8px}
+canvas{display:block;width:100%;touch-action:none}
+#overlay{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;justify-content:safe center;align-items:center;gap:10px;text-align:center;padding:10px;background:var(--bg);overflow:auto}
+#overlay.hide{display:none}
+h1{font-size:clamp(1.1rem,4.5vw,2rem)}
+p{font-size:clamp(.78rem,2.4vw,1rem);max-width:60ch}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+#duck{display:block;margin:12px auto 0;padding:14px 48px;touch-action:none}
+</style>
+</head>
+<body>
+<main>
+  <div id="hud">
+    <span id="ses">Session 1/6</span><span id="sc">Score 0</span><span id="hi">High 0</span>
+    <button id="mute">Sound: on</button>
+  </div>
+  <div id="stage">
+    <canvas id="c" aria-label="Keloid Run game"></canvas>
+    <div id="overlay"></div>
+  </div>
+  <button id="duck">▼ Hold to duck</button>
+</main>
+<script>
+const $=id=>document.getElementById(id), cv=$('c'), g=cv.getContext('2d'), ov=$('overlay');
+const H=300, GY=245;
+let W=800;
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+let hi=+store.get('keloidHi')||0, muted=store.get('keloidMute')==='1', ac;
+
+const TIPS=[
+ "Don't let current hit the fresh needle hole. Use the 4mm center dot!",
+ "Ice risks frostbite over 6 monthly visits!",
+ "Post-injection throbbing lasts 4–5 hours!",
+ "Six monthly sessions: every check-in helps you stay on course.",
+ "Good design makes the next visit easier to show up for."
+];
+
+function resize(){
+  const cssW=cv.clientWidth, dpr=window.devicePixelRatio||1;
+  W=cssW<560?520:800;
+  cv.width=cssW*dpr; cv.height=cssW*H/W*dpr;
+  g.setTransform(cv.width/W,0,0,cv.height/H,0,0);
+}
+addEventListener('resize',resize);
+
+/* Audio */
+function initAudio(){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)(); if(ac.state==='suspended')ac.resume()}catch(e){}
+}
+function tone(f,end,dur,type='square',delay=0){
+  if(muted||!ac)return;
+  const o=ac.createOscillator(), v=ac.createGain(), t=ac.currentTime+delay;
+  o.type=type; o.frequency.setValueAtTime(f,t); o.frequency.exponentialRampToValueAtTime(end,t+dur);
+  v.gain.setValueAtTime(.08,t); v.gain.exponentialRampToValueAtTime(.001,t+dur);
+  o.connect(v); v.connect(ac.destination); o.start(t); o.stop(t+dur);
+}
+const sfx={
+  jump:()=>tone(330,660,.12),
+  power:()=>[660,880,1320].forEach((f,i)=>tone(f,f,.1,'triangle',i*.07)),
+  level:()=>[523,659,784,1047].forEach((f,i)=>tone(f,f,.16,'square',i*.11)),
+  over:()=>tone(160,40,.45,'sawtooth')
+};
+
+/* State */
+let state='start', p, obs, items, score, session, speed, next, shield, banner, bannerT, endless, dist, lock=0, duckHeld=false;
+
+function reset(){
+  p={x:60,h:0,vy:0}; obs=[]; items=[]; score=0; session=1; speed=6; next=200; shield=0; bannerT=0; endless=false; dist=0; duckHeld=false;
+  hud();
+}
+function hud(){
+  $('ses').textContent=endless?'Endless mode':`Session ${session}/6`;
+  $('sc').textContent='Score '+Math.floor(score);
+  $('hi').textContent='High '+Math.floor(Math.max(hi,score));
+}
+function show(html){ov.innerHTML=html; ov.classList.remove('hide')}
+function start(){
+  initAudio(); reset(); state='play'; ov.classList.add('hide'); document.activeElement.blur();
+  say('Session 1. Go!');
+}
+function say(t){banner=t; bannerT=100}
+function saveHi(){if(score>hi){hi=Math.floor(score); store.set('keloidHi',hi)} hud()}
+
+function gameOver(){
+  state='over'; lock=performance.now()+600; saveHi(); sfx.over();
+  show(`<h1>Game Over</h1><p>Score ${Math.floor(score)}, reached Session ${session} of 6</p>
+  <p>Tip: ${TIPS[Math.random()*TIPS.length|0]}</p><button class="main" data-a="start">RUN AGAIN</button>`);
+}
+function win(){
+  state='win'; saveHi(); sfx.level(); duckHeld=false;
+  show(`<h1>Course Complete!</h1><p>&gt;80% Adherence Achieved!</p><p>You made it through all 6 sessions.</p>
+  <div class="row"><button class="main" data-a="endless">ENDLESS MODE</button><button data-a="start">RESTART</button></div>`);
+}
+ov.addEventListener('click',e=>{
+  const a=e.target.dataset.a;
+  if(a==='start')start();
+  if(a==='endless'){endless=true; state='play'; obs=[]; items=[]; next=250; p.h=p.vy=0; ov.classList.add('hide'); e.target.blur(); hud()}
+});
+
+/* Input */
+function jump(){
+  if(state==='play'){if(p.h===0&&!duckHeld){p.vy=12.5; sfx.jump()}}
+  else if(state==='start'||(state==='over'&&performance.now()>lock))start();
+}
+addEventListener('keydown',e=>{
+  if(!['Space','ArrowUp','ArrowDown'].includes(e.code)||state==='win')return;
+  e.preventDefault();
+  if(e.code==='ArrowDown')duckHeld=true; else if(!e.repeat)jump();
+});
+addEventListener('keyup',e=>{if(e.code==='ArrowDown')duckHeld=false});
+addEventListener('blur',()=>duckHeld=false);
+cv.addEventListener('pointerdown',e=>{e.preventDefault(); initAudio(); jump()});
+$('duck').addEventListener('pointerdown',e=>{e.preventDefault(); duckHeld=true});
+['pointerup','pointercancel'].forEach(n=>addEventListener(n,()=>duckHeld=false));
+$('duck').addEventListener('contextmenu',e=>e.preventDefault());
+function muteLabel(){$('mute').textContent='Sound: '+(muted?'off':'on')}
+$('mute').onclick=e=>{muted=!muted; store.set('keloidMute',muted?'1':'0'); muteLabel(); initAudio(); e.target.blur()};
+
+/* Logic */
+const SIZE={needle:[18,52],ice:[34,32],wave:[48,36],cloud:[64,40]};
+function spawn(){
+  const types=score<60?['needle','ice','wave']:['needle','ice','wave','cloud'];
+  const t=types[Math.random()*types.length|0], [w,h]=SIZE[t];
+  obs.push({t,x:W+20,w,h,y:t==='cloud'?GY-68:GY-h});
+  next=speed*48+Math.random()*220;
+  if(Math.random()<.3)items.push({t:Math.random()<.4?'shield':'star',x:W+20+w+next/2,y:Math.random()<.5?GY-100:GY-30});
+}
+const hit=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
+function box(){
+  const duck=duckHeld&&p.h===0, w=duck?58:42, h=duck?22:46;
+  return {x:p.x,y:GY-h-p.h,w,h,duck};
+}
+function update(dt){
+  speed=Math.min(11,6+score/300)*(W<600?.8:1);
+  const move=speed*dt; dist+=move; score+=move*.03;
+  p.vy-=(duckHeld&&p.h>0?1.8:.65)*dt; p.h+=p.vy*dt;
+  if(p.h<=0){p.h=0; p.vy=0}
+  shield=Math.max(0,shield-dt); bannerT-=dt;
+  next-=move; if(next<=0)spawn();
+  obs.forEach(o=>o.x-=move); items.forEach(i=>i.x-=move);
+  obs=obs.filter(o=>o.x+o.w>0);
+  const b=box(), inner={x:b.x+5,y:b.y+4,w:b.w-10,h:b.h-6};
+  items=items.filter(i=>{
+    if(hit(b,{x:i.x-13,y:i.y-13,w:26,h:26})){
+      if(i.t==='shield'){shield=180; say('4mm Dot: shielded!')}else{score+=50; say('Check-in +50')}
+      sfx.power(); return false;
+    }
+    return i.x>-20;
+  });
+  if(!endless){
+    const s=Math.min(6,1+Math.floor(score/200));
+    if(score>=1200){score=Math.max(score,1200); session=6; hud(); return win()}
+    if(s>session){session=s; say(`Session ${s} of 6 unlocked!`); sfx.level()}
+  }
+  if(!shield&&obs.some(o=>hit(inner,{x:o.x+3,y:o.y+3,w:o.w-6,h:o.h-6})))return gameOver();
+  hud();
+}
+
+/* Drawing */
+function rect(x,y,w,h,c){g.fillStyle=c; g.fillRect(x,y,w,h)}
+function circle(x,y,r,c,line){
+  g.beginPath(); g.arc(x,y,r,0,7);
+  if(line){g.strokeStyle=c; g.lineWidth=line; g.stroke()}else{g.fillStyle=c; g.fill()}
+}
+function poly(pts,c){g.beginPath(); pts.forEach((q,i)=>i?g.lineTo(...q):g.moveTo(...q)); g.closePath(); g.fillStyle=c; g.fill()}
+function text(t,x,y,size,c){g.fillStyle=c; g.font=`bold ${size}px "Courier New",monospace`; g.textAlign='center'; g.fillText(t,x,y)}
+
+function drawPatch(){
+  const b=box(), {x,y,w,h}=b, run=p.h===0&&state==='play'&&Math.floor(dist/30)%2;
+  rect(x+9,y+h-4,7,run?1:4,'#2a3140'); rect(x+w-16,y+h-4,7,run?4:1,'#2a3140');
+  const top=y+(b.duck?6:9), bh=y+h-4-top;
+  g.beginPath(); g.roundRect?g.roundRect(x,top,w,bh,b.duck?6:11):g.rect(x,top,w,bh);
+  g.fillStyle='#ffcba4'; g.fill(); g.strokeStyle='#2a3140'; g.lineWidth=2.5; g.stroke();
+  // bumpy keloid scar on top of the head
+  const s=b.duck?.65:1, sx=x+w/2;
+  [[-10,0,5],[-3,-3,6],[5,-1,5.5],[11,1,4]].forEach(([dx,dy,r])=>circle(sx+dx*s,top+dy*s,r*s,'#e56b7f'));
+  circle(sx-4*s,top-5*s,2*s,'#f7a8b4'); circle(sx+4*s,top-3*s,1.5*s,'#f7a8b4');
+  // eyes, blush and smile
+  const ex=x+(b.duck?36:17), ey=top+(b.duck?2:9), gap=b.duck?11:13;
+  [ex,ex+gap].forEach(px=>{rect(px,ey,5,b.duck?5:7,'#2a3140'); rect(px+1,ey+1,2,2,'#fff')});
+  if(!b.duck){
+    circle(ex-4,ey+12,3,'#f29a94'); circle(ex+gap+9,ey+12,3,'#f29a94');
+    rect(ex+7,ey+12,4,2,'#2a3140');
+  }
+  if(shield>0&&(shield>45||Math.floor(shield/6)%2)){
+    g.beginPath(); g.ellipse(x+w/2,y+h/2,w/2+12,h/2+12,0,0,7); g.strokeStyle='#e8b31e'; g.lineWidth=4; g.stroke();
+  }
+}
+function drawObstacle(o,ink){
+  const {x,y,w,h,t}=o;
+  if(t==='needle'){
+    rect(x+8,y,2,16,ink); rect(x+3,y+16,12,28,'#bfe4ee'); rect(x+3,y+30,12,14,'#4aa8c9');
+    g.strokeStyle=ink; g.lineWidth=2; g.strokeRect(x+3,y+16,12,28);
+    rect(x,y+44,18,3,ink); rect(x+7,y+47,4,5,ink);
+  }else if(t==='ice'){
+    rect(x,y,w,h,'#a9ddf2'); g.strokeStyle='#3b86b0'; g.lineWidth=2.5; g.strokeRect(x,y,w,h);
+    rect(x+5,y+5,10,4,'#fff'); rect(x+5,y+11,4,6,'#fff'); text('❄',x+20,y+26,18,'#24658c');
+  }else if(t==='wave'){
+    poly([[x,y+h],[x+9,y+12],[x+15,y+25],[x+25,y],[x+32,y+24],[x+39,y+10],[x+w,y+h]],'#d64545');
+  }else{
+    const c='#5b6173';
+    circle(x+16,y+23,15,c); circle(x+32,y+17,17,c); circle(x+49,y+24,15,c); rect(x+16,y+23,33,16,c);
+    text('SKIP?',x+32,y+29,15,'#fff');
+  }
+}
+function draw(){
+  const night=Math.floor(score/150)%2===1;
+  document.body.classList.toggle('night',night);
+  const ink=night?'#e8e6df':'#2a3140';
+  rect(0,0,W,H,night?'#2a3140':'#f7f5f0');
+  g.globalAlpha=.35;
+  for(let i=0;i<4;i++){
+    const x=W-((dist*.2+i*230)%(W+80));
+    rect(x,55+i%2*40,26,8,ink); rect(x+9,46+i%2*40,8,26,ink);
+  }
+  g.globalAlpha=1;
+  text(night?'☾ 4-Hour Throbbing Window':'☀ Clinic Mode',W/2,24,14,ink);
+  rect(0,GY,W,H-GY,night?'#8d6355':'#e7bda4'); rect(0,GY,W,3,ink);
+  for(let i=0;i<W/45+1;i++){
+    const x=i*45-dist%45;
+    rect(x,GY+14+(i%3)*4,6,2,'#b77f68'); rect(x+22,GY+36,3,2,'#b77f68');
+  }
+  obs.forEach(o=>drawObstacle(o,ink));
+  items.forEach(i=>{
+    if(i.t==='shield'){
+      poly([[i.x-12,i.y-12],[i.x+12,i.y-12],[i.x+10,i.y+4],[i.x,i.y+14],[i.x-10,i.y+4]],'#e8b31e');
+      circle(i.x,i.y-2,4,'#fff');
+    }else{
+      poly([...Array(10)].map((_,k)=>{const a=k*Math.PI/5-Math.PI/2,r=k%2?6:14; return [i.x+Math.cos(a)*r,i.y+Math.sin(a)*r]}),'#12a39a');
+    }
+  });
+  drawPatch();
+  if(bannerT>0&&state==='play'){
+    rect(W/2-170,42,340,34,'#12a39a'); text(banner,W/2,65,17,'#fff');
+  }
+}
+
+let last=0;
+function loop(t){
+  let dt=Math.min(3,(t-last)/16.67||1); last=t;
+  if(state==='play'&&!document.hidden)update(dt);
+  draw(); requestAnimationFrame(loop);
+}
+
+reset(); muteLabel();
+show(`<h1>Keloid Run:<br>Complete the 6 Sessions</h1>
+<p>Space, ↑ or tap to jump. Hold ↓ or the duck button to slide under “SKIP?” clouds.</p>
+<button class="main" data-a="start">START RUN</button>`);
+resize(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
